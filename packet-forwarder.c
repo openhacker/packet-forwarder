@@ -4,7 +4,6 @@
 #include <unistd.h>
 #include <sys/select.h>
 #include <errno.h>
-#include <string.h>
 #include <net/if.h>
 #include <sys/socket.h>
 #include <time.h>
@@ -14,6 +13,9 @@
 #include <net/ethernet.h>
 #include <arpa/inet.h>
 #include <stdbool.h>
+#include <signal.h>
+#include <pwd.h>
+#include <getopt.h>
 
 struct sock_info {
 	int fd;
@@ -26,6 +28,7 @@ static struct sock_info sock_out;
 
 
 static bool verbose = false;
+static volatile sig_atomic_t running = 1;
 
 
 static void print_bytes(const char *string, void *p, int bytes)
@@ -93,7 +96,7 @@ static void decompose_arp_packet(void *p, int bytes)
 		printf("not enough bytes\n");
 		return;
 	}
-	arp_addresses = p + sizeof(parphdr);
+	arp_addresses = p + sizeof(*parphdr);
 	print_mac("source mac", arp_addresses->source_ether);
 	print_ip("source ip", arp_addresses->sip);
 	print_mac("dest mac", arp_addresses->dest_ether);
@@ -112,7 +115,6 @@ static void show_time(void)
 	struct timeval tv;
 	struct tm *tm_info;
 	char buffer[30];
-	static char static_buffer[40];
 
 	gettimeofday(&tv, NULL);
 
@@ -128,9 +130,15 @@ static void show_time(void)
 static void decompose_packet(unsigned char *buffer, int bytes)
 {
 	static int i = 0;
-	struct ethhdr *eth = (struct ethhdr *)(buffer);
+	struct ethhdr *eth;
 	void *extra_bytes;
 
+	if(bytes < (int)sizeof(struct ethhdr)) {
+		fprintf(stderr, "packet too short for ethernet header: %d bytes\n", bytes);
+		return;
+	}
+
+	eth = (struct ethhdr *)(buffer);
 
 	printf("\nEthernet Header transfer #%05d\t", i++);
 	show_time();
@@ -155,17 +163,10 @@ static void decompose_packet(unsigned char *buffer, int bytes)
 
 static void copy_packet(int from_fd, int to_fd)
 {
-	const int MIN_RAW_ETHERNET_LENGTH = 62;
 	int bytes;
 	int sent_bytes;
 	unsigned char buffer[10000];
-	struct sockaddr_ll sockaddr;
-	int sockaddr_size;
 
-	sockaddr_size = sizeof(sockaddr);
-
-//	bytes = recvfrom(from_fd, buffer, sizeof buffer,  0,(struct sockaddr *)  &sockaddr, &sockaddr_size);
-//	bytes = recv(from_fd, buffer, sizeof buffer,  0);
 	bytes = read(from_fd, buffer, sizeof buffer);
 	if(bytes < 0) {
 		fprintf(stderr, "read from %d error: %s\n", from_fd, strerror(errno));
@@ -230,11 +231,39 @@ static void wait_for_data(void)
 	}
 }
 
+static void signal_handler(int sig)
+{
+	(void)sig;
+	running = 0;
+}
+
+static void drop_privileges(void)
+{
+	struct passwd *pw;
+
+	if(getuid() != 0)
+		return;
+
+	pw = getpwnam("nobody");
+	if(pw == NULL) {
+		fprintf(stderr, "warning: could not find 'nobody' user, not dropping privileges\n");
+		return;
+	}
+
+	if(setgid(pw->pw_gid) != 0) {
+		fprintf(stderr, "failed to setgid: %s\n", strerror(errno));
+		exit(1);
+	}
+	if(setuid(pw->pw_uid) != 0) {
+		fprintf(stderr, "failed to setuid: %s\n", strerror(errno));
+		exit(1);
+	}
+}
+
 static int create_raw_socket(const char *device)
 {
 
 	int fd;
-	int one = 1;
 	int result;
 //	struct ifreq ifopts;
 	struct sockaddr_ll socket_address;
@@ -284,19 +313,33 @@ static int create_raw_socket(const char *device)
 	return fd;
 }
 
+static void usage(const char *progname)
+{
+	fprintf(stderr, "usage: %s [-v] <device1> <device2>\n", progname);
+	exit(1);
+}
+
 int main(int argc, char *argv[])
 {
 	char *device_1;
 	char *device_2;
-	int result;
+	int opt;
 
-	if(argc != 3) {
-		fprintf(stderr, "need to specify 2 ethernet devices\n");
-		exit(1);
+	while((opt = getopt(argc, argv, "v")) != -1) {
+		switch(opt) {
+		case 'v':
+			verbose = true;
+			break;
+		default:
+			usage(argv[0]);
+		}
 	}
 
-	device_1 = argv[1];
-	device_2 = argv[2];
+	if(argc - optind != 2)
+		usage(argv[0]);
+
+	device_1 = argv[optind];
+	device_2 = argv[optind + 1];
 
 	// 1. Create raw sockets
 	sock_in.fd = create_raw_socket(device_1);
@@ -304,34 +347,15 @@ int main(int argc, char *argv[])
 	sock_out.fd = create_raw_socket(device_2);
 	sock_out.device = device_2;
 
+	// Drop root privileges now that sockets are created
+	drop_privileges();
 
-	// ... (Initialize saddr_in and saddr_out with interface details if needed)
+	// Handle signals for clean shutdown
+	signal(SIGINT, signal_handler);
+	signal(SIGTERM, signal_handler);
 
-	while (1) {
+	while (running) {
 		wait_for_data();
-
-#if 0
-		// 3. Receive packet
-		int data_size =
-		    recvfrom(sock_in, buffer, ETH_FRAME_LEN, 0, NULL, NULL);
-		if (data_size < 0) {
-			perror("Recvfrom error");
-			break;
-		}
-		// 4. Packet Processing (Optional - e.g., modify MAC addresses for forwarding)
-		// struct ethhdr *eth_header = (struct ethhdr *)buffer;
-		// memcpy(eth_header->h_dest, new_dest_mac, ETH_ALEN);
-		// ...
-
-		// 5. Send packet
-		int bytes_sent = sendto(sock_out, buffer, data_size, 0,
-					(struct sockaddr *)&saddr_out,
-					sizeof(saddr_out));
-		if (bytes_sent < 0) {
-			perror("Sendto error");
-			break;
-		}
-#endif
 	}
 
 	// 6. Cleanup
