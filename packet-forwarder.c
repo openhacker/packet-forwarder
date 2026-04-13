@@ -93,7 +93,7 @@ static void decompose_arp_packet(void *p, int bytes)
 		printf("not enough bytes\n");
 		return;
 	}
-	arp_addresses = p + sizeof(parphdr);
+	arp_addresses = p + sizeof(*parphdr);
 	print_mac("source mac", arp_addresses->source_ether);
 	print_ip("source ip", arp_addresses->sip);
 	print_mac("dest mac", arp_addresses->dest_ether);
