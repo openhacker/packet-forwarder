@@ -4,7 +4,6 @@
 #include <unistd.h>
 #include <sys/select.h>
 #include <errno.h>
-#include <string.h>
 #include <net/if.h>
 #include <sys/socket.h>
 #include <time.h>
@@ -93,7 +92,7 @@ static void decompose_arp_packet(void *p, int bytes)
 		printf("not enough bytes\n");
 		return;
 	}
-	arp_addresses = p + sizeof(parphdr);
+	arp_addresses = p + sizeof(*parphdr);
 	print_mac("source mac", arp_addresses->source_ether);
 	print_ip("source ip", arp_addresses->sip);
 	print_mac("dest mac", arp_addresses->dest_ether);
@@ -112,7 +111,6 @@ static void show_time(void)
 	struct timeval tv;
 	struct tm *tm_info;
 	char buffer[30];
-	static char static_buffer[40];
 
 	gettimeofday(&tv, NULL);
 
@@ -128,8 +126,15 @@ static void show_time(void)
 static void decompose_packet(unsigned char *buffer, int bytes)
 {
 	static int i = 0;
-	struct ethhdr *eth = (struct ethhdr *)(buffer);
+	struct ethhdr *eth;
 	void *extra_bytes;
+
+	if(bytes < (int) sizeof(struct ethhdr)) {
+		fprintf(stderr, "packet too short (%d bytes), ignoring\n", bytes);
+		return;
+	}
+
+	eth = (struct ethhdr *)(buffer);
 
 
 	printf("\nEthernet Header transfer #%05d\t", i++);
@@ -159,12 +164,6 @@ static void copy_packet(int from_fd, int to_fd)
 	int bytes;
 	int sent_bytes;
 	unsigned char buffer[10000];
-	struct sockaddr_ll sockaddr;
-	int sockaddr_size;
-
-	sockaddr_size = sizeof(sockaddr);
-
-//	bytes = recvfrom(from_fd, buffer, sizeof buffer,  0,(struct sockaddr *)  &sockaddr, &sockaddr_size);
 //	bytes = recv(from_fd, buffer, sizeof buffer,  0);
 	bytes = read(from_fd, buffer, sizeof buffer);
 	if(bytes < 0) {
