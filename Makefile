@@ -9,3 +9,9 @@ packet-forwarder:	packet-forwarder.c
 
 tuntap:	tuntap.c
 	${CC} ${CFLAGS} -o $@ $^
+
+test_arp_parsing:	test_arp_parsing.c
+	${CC} ${CFLAGS} -o $@ $^
+
+test: test_arp_parsing
+	./test_arp_parsing
