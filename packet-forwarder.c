@@ -4,7 +4,6 @@
 #include <unistd.h>
 #include <sys/select.h>
 #include <errno.h>
-#include <string.h>
 #include <net/if.h>
 #include <sys/socket.h>
 #include <time.h>
@@ -68,6 +67,11 @@ static void decompose_arp_packet(void *p, int bytes)
 		unsigned char dip[4];
 	} *arp_addresses;	
 
+	if(bytes < (int)sizeof(struct arphdr)) {
+		fprintf(stderr, "ARP packet too short: %d bytes\n", bytes);
+		return;
+	}
+
 	print_bytes("arp", p, bytes);
 
 	parphdr = p;
@@ -93,7 +97,7 @@ static void decompose_arp_packet(void *p, int bytes)
 		printf("not enough bytes\n");
 		return;
 	}
-	arp_addresses = p + sizeof(parphdr);
+	arp_addresses = p + sizeof(*parphdr);
 	print_mac("source mac", arp_addresses->source_ether);
 	print_ip("source ip", arp_addresses->sip);
 	print_mac("dest mac", arp_addresses->dest_ether);
@@ -112,11 +116,17 @@ static void show_time(void)
 	struct timeval tv;
 	struct tm *tm_info;
 	char buffer[30];
-	static char static_buffer[40];
 
-	gettimeofday(&tv, NULL);
+	if(gettimeofday(&tv, NULL) < 0) {
+		fprintf(stderr, "gettimeofday failed: %s\n", strerror(errno));
+		return;
+	}
 
 	tm_info = localtime(&tv.tv_sec);
+	if(tm_info == NULL) {
+		fprintf(stderr, "localtime failed\n");
+		return;
+	}
 
 	strftime(buffer, sizeof(buffer), "%Y-%m-%d %H:%M:%S", tm_info);
 
@@ -131,6 +141,10 @@ static void decompose_packet(unsigned char *buffer, int bytes)
 	struct ethhdr *eth = (struct ethhdr *)(buffer);
 	void *extra_bytes;
 
+	if(bytes < (int)sizeof(struct ethhdr)) {
+		fprintf(stderr, "packet too short for ethernet header: %d bytes\n", bytes);
+		return;
+	}
 
 	printf("\nEthernet Header transfer #%05d\t", i++);
 	show_time();
@@ -155,41 +169,38 @@ static void decompose_packet(unsigned char *buffer, int bytes)
 
 static void copy_packet(int from_fd, int to_fd)
 {
-	const int MIN_RAW_ETHERNET_LENGTH = 62;
 	int bytes;
 	int sent_bytes;
 	unsigned char buffer[10000];
-	struct sockaddr_ll sockaddr;
-	int sockaddr_size;
+	int total_written;
 
-	sockaddr_size = sizeof(sockaddr);
+	do {
+		bytes = read(from_fd, buffer, sizeof buffer);
+	} while(bytes < 0 && errno == EINTR);
 
-//	bytes = recvfrom(from_fd, buffer, sizeof buffer,  0,(struct sockaddr *)  &sockaddr, &sockaddr_size);
-//	bytes = recv(from_fd, buffer, sizeof buffer,  0);
-	bytes = read(from_fd, buffer, sizeof buffer);
 	if(bytes < 0) {
 		fprintf(stderr, "read from %d error: %s\n", from_fd, strerror(errno));
 		return;
 	}
 	if(bytes == 0) {
-		fprintf(stderr, "read 0 bytes, ending\n");
-		exit(1);
+		fprintf(stderr, "read 0 bytes from fd %d\n", from_fd);
+		return;
 	}
 
 	if(true == verbose)
 		decompose_packet(buffer, bytes);
-#if 0
-	if(bytes < MIN_RAW_ETHERNET_LENGTH)
-		bytes = MIN_RAW_ETHERNET_LENGTH;
-#endif
 
-//	sent_bytes = sendto(to_fd, buffer, bytes, 0, NULL, 0);
-//	sent_bytes = sendto(to_fd, buffer, bytes, 0, (struct sockaddr *) &sockaddr, sockaddr_size);
-	sent_bytes = write(to_fd, buffer, bytes);
-	if(sent_bytes < 0) {
-		fprintf(stderr, "write failed to send %d bytes to %d, error: %s\n",
-				bytes, to_fd, strerror(errno));
-		return;
+	total_written = 0;
+	while(total_written < bytes) {
+		sent_bytes = write(to_fd, buffer + total_written, bytes - total_written);
+		if(sent_bytes < 0) {
+			if(errno == EINTR)
+				continue;
+			fprintf(stderr, "write failed to send %d bytes to %d, error: %s\n",
+					bytes, to_fd, strerror(errno));
+			return;
+		}
+		total_written += sent_bytes;
 	}
 }
 
@@ -208,12 +219,15 @@ static void wait_for_data(void)
 
 	max_fd++;
 	
-	result = select(max_fd, &read_fds, NULL, NULL, NULL);
+	do {
+		result = select(max_fd, &read_fds, NULL, NULL, NULL);
+	} while(result < 0 && errno == EINTR);
+
 	if(result < 0) {
 		fprintf(stderr, "select problem: %s\n", strerror(errno));
 		return;
 	} else if(result == 0) {
-		fprintf(stderr, "selec timeout?\n");
+		fprintf(stderr, "select timeout?\n");
 		return;
 	}
 
@@ -234,10 +248,17 @@ static int create_raw_socket(const char *device)
 {
 
 	int fd;
-	int one = 1;
 	int result;
-//	struct ifreq ifopts;
 	struct sockaddr_ll socket_address;
+
+	if(device == NULL || device[0] == '\0') {
+		fprintf(stderr, "device name is empty\n");
+		exit(1);
+	}
+	if(strlen(device) >= IFNAMSIZ) {
+		fprintf(stderr, "device name '%s' exceeds max length %d\n", device, IFNAMSIZ - 1);
+		exit(1);
+	}
 #if 0
 	fd = socket(AF_PACKET, SOCK_RAW, htons(ETH_P_ALL));
 //	fd = socket(AF_PACKET, SOCK_RAW, IPPROTO_RAW);
@@ -271,13 +292,15 @@ static int create_raw_socket(const char *device)
 	socket_address.sll_protocol = htons(ETH_P_ALL);
 	socket_address.sll_ifindex = if_nametoindex(device);
 	if(socket_address.sll_ifindex == 0) {
-		fprintf(stderr, "cannot find %s\n", device);
+		fprintf(stderr, "cannot find interface '%s': %s\n", device, strerror(errno));
+		close(fd);
 		exit(1);
 	}
 	
 	result = bind(fd, (struct sockaddr *) &socket_address, sizeof socket_address);
 	if(result < 0) {
-		fprintf(stderr, "bind failed: %s\n", strerror(errno));
+		fprintf(stderr, "bind to '%s' failed: %s\n", device, strerror(errno));
+		close(fd);
 		exit(1);
 	}
 
@@ -291,12 +314,17 @@ int main(int argc, char *argv[])
 	int result;
 
 	if(argc != 3) {
-		fprintf(stderr, "need to specify 2 ethernet devices\n");
+		fprintf(stderr, "usage: %s <device1> <device2>\n", argv[0]);
 		exit(1);
 	}
 
 	device_1 = argv[1];
 	device_2 = argv[2];
+
+	if(strcmp(device_1, device_2) == 0) {
+		fprintf(stderr, "device names must be different: '%s' and '%s'\n", device_1, device_2);
+		exit(1);
+	}
 
 	// 1. Create raw sockets
 	sock_in.fd = create_raw_socket(device_1);
