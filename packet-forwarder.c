@@ -3,30 +3,52 @@
 #include <string.h>
 #include <unistd.h>
 #include <sys/select.h>
+#include <stdint.h>
 #include <errno.h>
 #include <string.h>
-#include <net/if.h>
-#include <sys/socket.h>
 #include <time.h>
 #include <sys/time.h>
-#include <linux/if_packet.h>
-#include <linux/if_arp.h>
-#include <net/ethernet.h>
-#include <arpa/inet.h>
 #include <stdbool.h>
+#include <getopt.h>
+#include "packet_forward.h"
 
-struct sock_info {
-	int fd;
-	char *device;
-};
 
-/* not important order -- first and second arguments */
-static struct sock_info sock_in;
-static struct sock_info sock_out;
 
+/* distinct between in and out is just semmantic -- we direct in->out and out->in */
+static struct io in;
+static struct io out;
+
+
+
+enum type_io { SOCKET_IO, RING_V2, RING_V3 } type_io = SOCKET_IO;
 
 static bool verbose = false;
 
+
+
+
+static void setup_socket_io(struct io *p)
+{
+	p->read_func = read_raw_socket;
+	p->write_func = write_raw_socket;
+	p->initialize = create_raw_socket;
+}
+
+static void initialize_io(enum type_io type_io)
+{
+	switch(type_io) {
+		case SOCKET_IO:
+			setup_socket_io(&in);
+			setup_socket_io(&out);
+			break;
+		case RING_V2:
+		case RING_V3:
+			exit(1);
+	}
+
+	
+			
+}
 
 static void print_bytes(const char *string, void *p, int bytes)
 {
@@ -42,6 +64,7 @@ static void print_bytes(const char *string, void *p, int bytes)
 }
 
 
+#if 0
 static void print_mac(const char *string, unsigned char mac[6])
 {
 	printf("%s: %02x:%02x:%02x:%02x:%02x:%02x\n",
@@ -152,23 +175,19 @@ static void decompose_packet(unsigned char *buffer, int bytes)
 			break;
 	}
 }
+#endif
 
-static void copy_packet(int from_fd, int to_fd)
+
+static void copy_packet(struct io *in, struct io *out)
 {
 	const int MIN_RAW_ETHERNET_LENGTH = 62;
 	int bytes;
 	int sent_bytes;
 	unsigned char buffer[10000];
-	struct sockaddr_ll sockaddr;
-	int sockaddr_size;
 
-	sockaddr_size = sizeof(sockaddr);
-
-//	bytes = recvfrom(from_fd, buffer, sizeof buffer,  0,(struct sockaddr *)  &sockaddr, &sockaddr_size);
-//	bytes = recv(from_fd, buffer, sizeof buffer,  0);
-	bytes = read(from_fd, buffer, sizeof buffer);
+	bytes = in->read_func(in, buffer, sizeof buffer);
 	if(bytes < 0) {
-		fprintf(stderr, "read from %d error: %s\n", from_fd, strerror(errno));
+		fprintf(stderr, "read from %d error: %s\n", in->fd, strerror(errno));
 		return;
 	}
 	if(bytes == 0) {
@@ -176,19 +195,19 @@ static void copy_packet(int from_fd, int to_fd)
 		exit(1);
 	}
 
+#if 0
 	if(true == verbose)
 		decompose_packet(buffer, bytes);
+#endif
 #if 0
 	if(bytes < MIN_RAW_ETHERNET_LENGTH)
 		bytes = MIN_RAW_ETHERNET_LENGTH;
 #endif
 
-//	sent_bytes = sendto(to_fd, buffer, bytes, 0, NULL, 0);
-//	sent_bytes = sendto(to_fd, buffer, bytes, 0, (struct sockaddr *) &sockaddr, sockaddr_size);
-	sent_bytes = write(to_fd, buffer, bytes);
+	sent_bytes = out->write_func(out, buffer, bytes);
 	if(sent_bytes < 0) {
 		fprintf(stderr, "write failed to send %d bytes to %d, error: %s\n",
-				bytes, to_fd, strerror(errno));
+				bytes, out->fd, strerror(errno));
 		return;
 	}
 }
@@ -200,11 +219,11 @@ static void wait_for_data(void)
 	int result;
 
 	FD_ZERO(&read_fds);
-	FD_SET(sock_in.fd, &read_fds);
-	FD_SET(sock_out.fd, &read_fds);
-	if(sock_in.fd > sock_out.fd)
-		max_fd = sock_in.fd;
-	else	max_fd = sock_out.fd;
+	FD_SET(in.fd, &read_fds);
+	FD_SET(out.fd, &read_fds);
+	if(in.fd > out.fd)
+		max_fd = in.fd;
+	else	max_fd = out.fd;
 
 	max_fd++;
 	
@@ -217,126 +236,88 @@ static void wait_for_data(void)
 		return;
 	}
 
-	if(FD_ISSET(sock_in.fd, &read_fds)) {
-		if(verbose)
-			printf("from %s to %s\n", sock_in.device, sock_out.device);
-		copy_packet(sock_in.fd,  sock_out.fd);
+	if(FD_ISSET(in.fd, &read_fds)) {
+		copy_packet(&in,  &out);
 	}
 
-	if(FD_ISSET(sock_out.fd, &read_fds)) {
-		if(verbose)
-			printf("from %s to %s\n", sock_out.device, sock_in.device);
-		copy_packet(sock_out.fd, sock_in.fd);
+	if(FD_ISSET(out.fd, &read_fds)) {
+		copy_packet(&out, &in);
 	}
 }
 
-static int create_raw_socket(const char *device)
+
+static void usage(void)
 {
+	exit(1);
+}
 
-	int fd;
-	int one = 1;
-	int result;
-//	struct ifreq ifopts;
-	struct sockaddr_ll socket_address;
-#if 0
-	fd = socket(AF_PACKET, SOCK_RAW, htons(ETH_P_ALL));
-//	fd = socket(AF_PACKET, SOCK_RAW, IPPROTO_RAW);
 
-	if (fd < 0) {
-		fprintf(stderr, "cannot create socket for %s: %s\n", device, strerror(errno));
-		exit(1);
-	}
-	result = setsockopt(fd, SOL_SOCKET, SO_BINDTODEVICE, device, strlen(device) + 1);
-	if(result < 0) {
-		fprintf(stderr, "cannot bind to %s: %s\n", device, strerror(errno));
-		exit(1);
-	}
-
-#if 0
-	result = setsockopt(fd, IPPROTO_IP, IP_HDRINCL, &one, sizeof one);
-	if(result < 0) {
-		fprintf(stderr, "cannot setsockopt IP_HDRINCL %s: %s\n", device, strerror(errno));
-		exit(1);
-	}
-#endif
-#endif
-	fd = socket(PF_PACKET, SOCK_RAW, 0);
-	if(fd < 0) {
-		fprintf(stderr, "cannot create socket for %s: %s\n", device, strerror(errno));
-		exit(1);
-	}
-
-	memset(&socket_address, 0, sizeof socket_address);
-	socket_address.sll_family = PF_PACKET;
-	socket_address.sll_protocol = htons(ETH_P_ALL);
-	socket_address.sll_ifindex = if_nametoindex(device);
-	if(socket_address.sll_ifindex == 0) {
-		fprintf(stderr, "cannot find %s\n", device);
-		exit(1);
-	}
-	
-	result = bind(fd, (struct sockaddr *) &socket_address, sizeof socket_address);
-	if(result < 0) {
-		fprintf(stderr, "bind failed: %s\n", strerror(errno));
-		exit(1);
-	}
-
-	return fd;
+static void multiple_types(void)
+{
+	fprintf(stderr, "problem with multiple types\n");
+	usage();
 }
 
 int main(int argc, char *argv[])
 {
 	char *device_1;
 	char *device_2;
-	int result;
+	enum type_io type_io = SOCKET_IO;
+		
+	while(1) {
+		int c;
+		bool seen_type = false;
 
-	if(argc != 3) {
+		c = getopt(argc, argv, "23");
+		if(-1 == c)
+			break;
+
+		switch(c) {
+			case '2':
+				if(true == seen_type) {
+					multiple_types();
+				}
+				type_io = RING_V2;
+				seen_type = true;
+				break;
+			case '3':
+				if(true == seen_type) {
+					multiple_types();
+				}
+				type_io = RING_V3;
+				seen_type = true;
+				break;
+			default:
+				usage();
+				break;
+		}
+	}	
+
+
+
+	printf("argc = %d, optind = %d\n", argc, optind);
+		
+
+	if(optind + 2 != argc) {
 		fprintf(stderr, "need to specify 2 ethernet devices\n");
 		exit(1);
 	}
 
-	device_1 = argv[1];
-	device_2 = argv[2];
+	device_1 = argv[optind];
+	device_2 = argv[optind + 1];
+	printf("device 1 = %s, device 2 = %s\n", device_1, device_2);
 
-	// 1. Create raw sockets
-	sock_in.fd = create_raw_socket(device_1);
-	sock_in.device = device_1;
-	sock_out.fd = create_raw_socket(device_2);
-	sock_out.device = device_2;
-
-
-	// ... (Initialize saddr_in and saddr_out with interface details if needed)
+	initialize_io(type_io);
+	in.initialize(device_1, &in);
+	out.initialize(device_2, &out);
 
 	while (1) {
 		wait_for_data();
-
-#if 0
-		// 3. Receive packet
-		int data_size =
-		    recvfrom(sock_in, buffer, ETH_FRAME_LEN, 0, NULL, NULL);
-		if (data_size < 0) {
-			perror("Recvfrom error");
-			break;
-		}
-		// 4. Packet Processing (Optional - e.g., modify MAC addresses for forwarding)
-		// struct ethhdr *eth_header = (struct ethhdr *)buffer;
-		// memcpy(eth_header->h_dest, new_dest_mac, ETH_ALEN);
-		// ...
-
-		// 5. Send packet
-		int bytes_sent = sendto(sock_out, buffer, data_size, 0,
-					(struct sockaddr *)&saddr_out,
-					sizeof(saddr_out));
-		if (bytes_sent < 0) {
-			perror("Sendto error");
-			break;
-		}
-#endif
 	}
 
 	// 6. Cleanup
-	close(sock_in.fd);
-	close(sock_out.fd);
+	close(in.fd);
+	close(out.fd);
 	return 0;
 }
 
