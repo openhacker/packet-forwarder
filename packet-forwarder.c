@@ -19,11 +19,11 @@ static struct io in;
 static struct io out;
 
 
-
-enum type_io { SOCKET_IO, RING_V2, RING_V3 } type_io = SOCKET_IO;
+static enum type_io { SOCKET_IO, RING_V2, RING_V3 } type_io = SOCKET_IO;
 
 static bool verbose = false;
 
+static int consecutive_reads = 10;
 
 
 
@@ -34,6 +34,13 @@ static void setup_socket_io(struct io *p)
 	p->initialize = create_raw_socket;
 }
 
+static void setup_packet_v2_io(struct io *p)
+{
+	p->initialize = create_tpacket_v2_socket;
+	p->read_func = tpacket_v2_read;
+	p->write_func = tpacket_v2_write;
+}
+
 static void initialize_io(enum type_io type_io)
 {
 	switch(type_io) {
@@ -42,7 +49,11 @@ static void initialize_io(enum type_io type_io)
 			setup_socket_io(&out);
 			break;
 		case RING_V2:
+			setup_packet_v2_io(&in);
+			setup_packet_v2_io(&out);
+			break;
 		case RING_V3:
+			
 			exit(1);
 	}
 
@@ -184,31 +195,41 @@ static void copy_packet(struct io *in, struct io *out)
 	int bytes;
 	int sent_bytes;
 	unsigned char buffer[10000];
+	int count = 0;
+	bool show_multiple = false;
 
-	bytes = in->read_func(in, buffer, sizeof buffer);
-	if(bytes < 0) {
-		fprintf(stderr, "read from %d error: %s\n", in->fd, strerror(errno));
-		return;
-	}
-	if(bytes == 0) {
-		fprintf(stderr, "read 0 bytes, ending\n");
-		exit(1);
-	}
+	while(1) {
+		bytes = in->read_func(in, buffer, sizeof buffer);
+		if(bytes < 0) {
+			if(EAGAIN == errno) {
+				if(show_multiple == true &&  count > 1)
+					fprintf(stderr, "processed %d packets\n", count);
+			} else {
+				fprintf(stderr, "count = %d: read from %d error: %s\n", count, in->fd, strerror(errno));
+			}
+			return;
+		}
+		if(bytes == 0) {
+			fprintf(stderr, "read 0 bytes, ending\n");
+			exit(1);
+		}
 
-#if 0
-	if(true == verbose)
-		decompose_packet(buffer, bytes);
-#endif
-#if 0
-	if(bytes < MIN_RAW_ETHERNET_LENGTH)
-		bytes = MIN_RAW_ETHERNET_LENGTH;
-#endif
+	#if 0
+		if(true == verbose)
+			decompose_packet(buffer, bytes);
+	#endif
+	#if 0
+		if(bytes < MIN_RAW_ETHERNET_LENGTH)
+			bytes = MIN_RAW_ETHERNET_LENGTH;
+	#endif
 
-	sent_bytes = out->write_func(out, buffer, bytes);
-	if(sent_bytes < 0) {
-		fprintf(stderr, "write failed to send %d bytes to %d, error: %s\n",
-				bytes, out->fd, strerror(errno));
-		return;
+		sent_bytes = out->write_func(out, buffer, bytes);
+		if(sent_bytes < 0) {
+			fprintf(stderr, "write failed to send %d bytes to %d, error: %s\n",
+					bytes, out->fd, strerror(errno));
+			return;
+		}
+		count++;
 	}
 }
 
@@ -248,6 +269,9 @@ static void wait_for_data(void)
 
 static void usage(void)
 {
+	fprintf(stderr, "-2\tuse tpacket_v2\n");
+	fprintf(stderr, "-3\tuse tpacket_v3\n");
+	fprintf(stderr, "-l #\tlimit for consecutive reads (currently %d)\n", consecutive_reads);	
 	exit(1);
 }
 
@@ -268,7 +292,7 @@ int main(int argc, char *argv[])
 		int c;
 		bool seen_type = false;
 
-		c = getopt(argc, argv, "23");
+		c = getopt(argc, argv, "23l:");
 		if(-1 == c)
 			break;
 
@@ -287,6 +311,9 @@ int main(int argc, char *argv[])
 				type_io = RING_V3;
 				seen_type = true;
 				break;
+			case 'l':
+				consecutive_reads = strtol(optind, NULL, 10);
+				break;
 			default:
 				usage();
 				break;
@@ -300,6 +327,7 @@ int main(int argc, char *argv[])
 
 	if(optind + 2 != argc) {
 		fprintf(stderr, "need to specify 2 ethernet devices\n");
+		usage();
 		exit(1);
 	}
 

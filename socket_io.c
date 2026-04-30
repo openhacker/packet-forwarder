@@ -12,6 +12,7 @@
 #include <net/ethernet.h>
 #include <arpa/inet.h>
 #include <stdbool.h>
+#include <fcntl.h>
 #include "packet_forward.h"
 
 
@@ -20,10 +21,10 @@ int create_raw_socket(const char *device, struct io *p)
 {
 
 	int fd;
-	int one = 1;
 	int result;
 //	struct ifreq ifopts;
 	struct sockaddr_ll socket_address;
+	int flags;
 
 	fd = socket(PF_PACKET, SOCK_RAW, 0);
 	if(fd < 0) {
@@ -46,7 +47,15 @@ int create_raw_socket(const char *device, struct io *p)
 		exit(1);
 	}
 
+	flags = fcntl(fd, F_GETFL, 0);
+	result = fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+	if(result < 0) {
+		fprintf(stderr, "fcntl O_NONBLOCK failed: %s\n", strerror(errno));
+		exit(1);
+	}
+
 	p->fd = fd;
+	return true;
 }
 
 
