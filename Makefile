@@ -1,4 +1,5 @@
-CFLAGS=-g  -Wall -O2
+OPTIM:=-O2
+CFLAGS=-g  -Wall ${OPTIM}
 
 PROGS=packet-forwarder 
 

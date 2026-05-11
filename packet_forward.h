@@ -1,9 +1,5 @@
 #pragma once
 
-struct ring {
-	void *arena;
-};
-	
 
 struct io {
 	int (*read_func)(struct io *p,  uint8_t *buffer, size_t bytes);
