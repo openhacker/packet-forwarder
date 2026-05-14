@@ -4,6 +4,7 @@
 #include <unistd.h>
 #include <sys/select.h>
 #include <stdint.h>
+#include <signal.h>
 #include <errno.h>
 #include <string.h>
 #include <time.h>
@@ -195,10 +196,16 @@ static void copy_packet(struct io *in, struct io *out)
 	int bytes;
 	int sent_bytes;
 	unsigned char buffer[10000];
-	int count = 0;
-	bool show_multiple = false;
+	int count = 0;	// num loops per try
+	size_t total_bytes = 0;
+	
+	static bool show_multiple = false;
+
 
 	while(1) {
+		if(count > consecutive_reads)
+			break;
+
 		bytes = in->read_func(in, buffer, sizeof buffer);
 		if(bytes < 0) {
 			if(EAGAIN == errno) {
@@ -207,7 +214,7 @@ static void copy_packet(struct io *in, struct io *out)
 			} else {
 				fprintf(stderr, "count = %d: read from %d error: %s\n", count, in->fd, strerror(errno));
 			}
-			return;
+			break;
 		}
 		if(bytes == 0) {
 			fprintf(stderr, "read 0 bytes, ending\n");
@@ -230,7 +237,11 @@ static void copy_packet(struct io *in, struct io *out)
 			return;
 		}
 		count++;
+		total_bytes += bytes;
 	}
+	in->num_reads += count;
+	in->num_loops++;
+	in->bytes_read += total_bytes;
 }
 
 static void wait_for_data(void)
@@ -281,6 +292,30 @@ static void multiple_types(void)
 	fprintf(stderr, "problem with multiple types\n");
 	usage();
 }
+
+
+static void print_device_stats(struct io *io)
+{
+
+	printf("%s:    loops = %d, packets = %d, bytes = %ld, reads/loop = %.2f\n",
+				io->device_name, io->num_loops, io->num_reads, io->bytes_read,
+	     					io->num_reads/(double) io->num_loops );
+}
+
+static void device_stats(void)
+{
+	printf("\n");
+	print_device_stats(&in);
+	print_device_stats(&out);
+	fflush(stdout);
+}
+
+
+static void clean_exit(void)
+{
+	exit(0);
+}
+
 
 int main(int argc, char *argv[])
 {
@@ -338,6 +373,12 @@ int main(int argc, char *argv[])
 	initialize_io(type_io);
 	in.initialize(device_1, &in);
 	out.initialize(device_2, &out);
+
+	in.device_name = strdup(device_1);
+	out.device_name = strdup (device_2);
+
+	atexit(device_stats);
+	signal(SIGINT, clean_exit);
 
 	while (1) {
 		wait_for_data();

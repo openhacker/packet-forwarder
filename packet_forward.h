@@ -6,6 +6,10 @@ struct io {
 	int (*write_func)(struct io *p, uint8_t *buffer, size_t bytes);
 	int (*initialize)(const char *device, struct io *p);
 	int fd;	/* output of initialize */
+	int num_reads;
+	size_t bytes_read;
+	int num_loops;
+	char *device_name;
 	/* used with tpacket_v2/v3 */
 	struct ring *input_ring;
 	struct ring *output_ring;
