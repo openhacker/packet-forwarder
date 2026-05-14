@@ -347,7 +347,7 @@ int main(int argc, char *argv[])
 				seen_type = true;
 				break;
 			case 'l':
-				consecutive_reads = strtol(optind, NULL, 10);
+				consecutive_reads = strtol(optarg, NULL, 10);
 				break;
 			default:
 				usage();
@@ -357,8 +357,6 @@ int main(int argc, char *argv[])
 
 
 
-	printf("argc = %d, optind = %d\n", argc, optind);
-		
 
 	if(optind + 2 != argc) {
 		fprintf(stderr, "need to specify 2 ethernet devices\n");
